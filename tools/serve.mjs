@@ -1,0 +1,7 @@
+// Static file server for this folder, bound to this computer only.
+import { createServer } from 'node:http'; import { readFile } from 'node:fs/promises'; import { extname, join, normalize, sep } from 'node:path'; import { fileURLToPath } from 'node:url'; import { spawn } from 'node:child_process';
+const root = normalize(fileURLToPath(new URL('..', import.meta.url))), port = +(process.env.PORT || 5180), types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.bin': 'application/octet-stream' };
+const open = () => { const url = `http://localhost:${port}/`; console.log(`Tectonic Slide: ${url}`); if (process.argv.includes('--open')) spawn('xdg-open', [url], { stdio: 'ignore', detached: true }).on('error', () => { }).unref(); };
+createServer(async (q, s) => {
+  try { const p = decodeURIComponent(new URL(q.url, 'http://x').pathname), f = normalize(join(root, p === '/' ? 'index.html' : p)); if (!f.startsWith(root.endsWith(sep) ? root : root + sep)) throw 0; const b = await readFile(f); s.writeHead(200, { 'content-type': types[extname(f)] || 'application/octet-stream', 'cache-control': 'no-cache', 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' /* allow shared memory between physics threads */ }); s.end(b); } catch { s.writeHead(404); s.end('Not found'); }
+}).on('error', e => { if (e.code === 'EADDRINUSE') { console.error(`Port ${port} is busy. Try: PORT=5181 npm start`); process.exit(1); } throw e; }).listen(port, '127.0.0.1', open);
