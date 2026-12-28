@@ -58,7 +58,8 @@ void main(){
 }`;
 
 export const MAIN_FS = HEAD + VOL + NOISE + `
-uniform sampler2D uMesh; uniform int uCabin; uniform vec3 uFogK;
+uniform sampler2D uMesh; uniform int uCabin; uniform vec3 uFogK,uGrow; uniform vec4 uDoor[6];
+float door(vec3 d,float soft){ float b=0.; for(int i=0;i<6;i++) if(uDoor[i].w>0.){ float a=length(d-uDoor[i].xyz); b=max(b,smoothstep(uDoor[i].w*(1.+soft),uDoor[i].w*(1.-soft),a)); } return b; }
 vec3 incand(float T){ float t=clamp((T-700.)/3300.,0.,1.); return mix(mix(mix(vec3(.05,.006,.002),vec3(.62,.10,.015),smoothstep(0.,.18,t)),vec3(1.,.40,.07),smoothstep(.14,.42,t)),vec3(1.,.80,.42),smoothstep(.42,1.,t)); }
 
 in vec2 uv; layout(location=0) out vec4 o;
@@ -81,7 +82,7 @@ Mat matAt(vec3 p){
     float dep=m.top-r; if(dep<m.s.y*CR){ m.kind=2; m.rho=mix(2930.,2720.+80.*dep/(m.s.y*CR),m.s.w); return m; }
     dep=max(0.,R-r-10.); float L=2.*sqrt(31.56*max(m.s.z,.3)); L=min(L,115.); if(uDecomp==0) litho=128.*mix(1.,.45,m.s.w)*(1.-smoothstep(0.,1.6*L,dep));
   }
-  m.kind=3; m.d=anomaly(p,r)+litho; m.d=clamp(m.d,-110.,140.); vec4 f=prof(min(r,R-24.)); m.rho=(uDecomp==1?f.y:f.x)+m.d; return m;
+  m.kind=3; m.d=anomaly(p,r)+litho; m.d=clamp(m.d,-110.,140.); vec4 f=prof(clamp(r,R_CMB+4.,R-24.)); /* the table is a few km coarse: never read the core's density from above it */ m.rho=(uDecomp==1?f.y:f.x)+m.d; return m;
 }
 vec3 heat(float d){ // thermal tint of rock from its density anomaly: cold blue, ambient ember, hot yellow
   vec3 amb=vec3(.40,.115,.055), cold=vec3(.10,.30,.62), ice=vec3(.52,.78,.95), hot=vec3(1.,.48,.10), white=vec3(1.,.86,.45);
@@ -122,10 +123,12 @@ void main(){
       above=ab; first=false;
       if(m.kind==0) ds=max(5.,.45*(r-max(m.top,uThr<=1030.?R:0.)));
       else if(m.kind==1){ ds=max(5.,.45*(r-m.top)); float al=1.-exp(-ds*.00035); vec3 d=p/r; col+=T*al*vec3(.05,.20,.30)*(.2+max(0.,dot(d,uSun))); T*=1.-al; }
+      else if(uCabin==1&&(m.kind==4||m.kind==5)){ ds=min(80.,8.+t*.14); vec3 k=m.kind==4?p*.009+uFogK*2.6:p*.02; float n=vn(k)*.6+vn(k*2.3-uFogK*(m.kind==4?4.:0.))*.4; if(m.kind==5){ vec3 g=abs(fract(k*1.7+n*.3)-.5); n=n*.6+1.1*smoothstep(.40,.49,max(g.x,max(g.y,g.z))); }
+        float al=1.-exp(-ds*(m.kind==4?.0040+.004*max(0.,n):.0055)); col+=T*al*incand(m.kind==4?2850.+n*1300.:3500.+n*500.)*(m.kind==4?.95:.85+.5*n); T*=1.-al; }
       else if(m.kind==4){ ds=110.; float al=uHaze*ds*3.5e-5; col+=T*al*vec3(1.,.55,.16); T*=1.-al; }
       else if(m.kind==5) ds=70.;
       else { ds=r>R-230.?13.:min(52.,13.+(R-230.-r)*.3); if(uCabin==1){ ds=min(ds,5.+t*.10); vec3 w3=p*.013+uFogK*.6; float n=vn(w3)*.6+vn(w3*2.2-uFogK)*.4; float v=1.-abs(vn(w3*1.5+vec3(7.)+n*1.1)); v=v*v*v*v*v; // slow veins of hotter rock
-          float Tk=r>R-140.?1550.:prof(r).z; Tk=clamp(min(Tk,2500.)-430.-max(0.,m.d)*9.-min(0.,m.d)*8.+n*900.+v*900.,780.,3100.); float al=1.-exp(-ds*(.0042+.0030*max(0.,n)+.0050*v)*(1.+smoothstep(4000.,3480.,r))); col+=T*al*incand(Tk)*(.10+.95*smoothstep(1000.,2700.,Tk)); T*=1.-al; }
+          float Tk=r>R-140.?1550.:prof(r).z; Tk=clamp(min(Tk,2500.)-430.-max(0.,m.d)*9.-min(0.,m.d)*8.+n*900.+v*900.,780.,3100.); if(r<R_CMB+240.) Tk=min(3600.,Tk+1700.*door(p/r,.25)*smoothstep(R_CMB+240.,R_CMB+40.,r)); float al=1.-exp(-ds*(.0042+.0030*max(0.,n)+.0050*v)*(1.+smoothstep(4000.,3480.,r))); col+=T*al*incand(Tk)*(.10+.95*smoothstep(1000.,2700.,Tk)); T*=1.-al; }
         float w=max(0.,abs(m.d)-(r>R-150.?200.:3.)); float al=uCabin==1?0.:1.-exp(-uHaze*ds*(2.6e-5+min(w,70.)*4.4e-5)); col+=T*al*heat(m.d)*(m.d<0.?1.5:1.15); T*=1.-al;
         if(r-R_CMB<ds*1.1) ds=max(6.,(r-R_CMB)*.6+4.); }
       tp=t; t+=ds*(i<2?1.:.85+.3*fract(jit+float(i)*.618)); } }
@@ -141,7 +144,9 @@ void main(){
       else if(hm.kind==2) N=surfN(d,hm.s,5.);
       if(dot(N,V)<0.) N=normalize(N-1.02*dot(N,V)*V);
       float head=max(0.,dot(N,normalize(V+.35*uUp-.3*uRight))),sun=max(0.,dot(N,uSun));
-      if(hm.kind==5||hm.kind==4){ float lim=max(0.,dot(d,V)); float n=vn(d*9.+vec3(0,0,uFrame*.0))*.5+vn(d*23.)*.3; c=hm.kind==5?mix(vec3(.95,.62,.32),vec3(1.,.93,.76),lim):mix(vec3(.75,.16,.03),vec3(1.,.58,.16),clamp(lim*.9+n*.22,0.,1.)); c*=.35+.95*lim; }
+      if(hm.kind==5||hm.kind==4){ float lim=max(0.,dot(d,V)); float n=vn(d*9.+vec3(0,0,uFrame*.0))*.5+vn(d*23.)*.3; c=hm.kind==5?mix(vec3(.95,.62,.32),vec3(1.,.93,.76),lim):mix(vec3(.75,.16,.03),vec3(1.,.58,.16),clamp(lim*.9+n*.22,0.,1.)); c*=.35+.95*lim;
+        if(hm.kind==4){ float D=door(d,.12),rim=door(d,.5)-D,k=1.-abs(vn(d*70.+vec3(uFogK.x))); c=mix(c,c*.35,rim*.8); c=mix(c,mix(vec3(1.,.72,.28),vec3(1.,.97,.85),k*k*k)*1.5,D); }
+        else { float g=smoothstep(.36,.50,dot(d,uGrow)),k=vn(d*38.),fc=smoothstep(.1,.5,abs(vn(d*90.)))*.35; c=mix(c*vec3(.42,.20,.13)*(1.+.5*k),c*(1.+fc)+vec3(.10,.10,.08)*step(.55,k),g); } }
       else { if(hm.kind==2) c=mix(vec3(.17,.16,.16),vec3(.46,.38,.30),hm.s.w); else c=heat(hm.d);
         c=c*(.10+.85*head+.30*sun)+pow(head,24.)*.10; if(hm.kind==3) c+=heat(hm.d)*(hm.d<0.?.35:.08);
         if(uEdges==1&&uCabin==0&&r>R-330.){ vec4 e2=edge(d,.0008+uPix*1.1*t/R); c=mix(c,e2.rgb,e2.a*.45); } } }
@@ -161,16 +166,16 @@ void main(){
 export const LINE_VS = HEAD + `
 layout(location=0) in vec3 a0; layout(location=1) in vec3 a1; uniform mat4 uVP; uniform vec2 uRes; uniform float uF,uLen,uW,uFog; uniform vec3 uCam; uniform int uKind; out vec4 c; out float s;
 void main(){ vec3 A=a0,B=a1; if(uKind==0){ vec3 p=mix(a0,a1,uF),v=(a1-a0)*uLen; float m=length(v); v*=min(1.,420./max(m,1e-3)); A=p-v; B=p; float up=dot(normalize(a1-a0+1e-6),normalize(p)); float f=smoothstep(20.,200.,m);
-   c=vec4(mix(vec3(.78,.80,.80),up>0.?vec3(1.,.63,.26):vec3(.42,.72,1.),smoothstep(.2,.75,abs(up))),.18+.6*f); } else { float r=length(a1); c=vec4(mix(vec3(1.,.45,.35),vec3(.72,1.,.55),smoothstep(5400.,6371.,r)),.95); }
+   c=vec4(mix(vec3(.78,.80,.80),up>0.?vec3(1.,.63,.26):vec3(.42,.72,1.),smoothstep(.2,.75,abs(up))),.18+.6*f); } else { float r=length(a1); c=uKind==2?vec4(.55,.88,1.,(gl_InstanceID&3)<2?.95:.12):vec4(mix(vec3(1.,.45,.35),vec3(.72,1.,.55),smoothstep(5400.,6371.,r)),.95); }
   vec4 P=uVP*vec4(A/R,1.),Q=uVP*vec4(B/R,1.); float e=float(gl_VertexID&1),k=float(gl_VertexID>>1)*2.-1.; if(P.w<1e-4||Q.w<1e-4){ gl_Position=vec4(2,2,2,1); return; }
   vec2 d=(Q.xy/Q.w-P.xy/P.w)*uRes; float l=length(d); d=l>1e-4?d/l:vec2(1,0); vec4 z=mix(P,Q,e); float w=uW*(uKind==0?mix(.35,1.,e):1.); z.xy+=vec2(-d.y,d.x)*k*w/uRes*z.w; if(uKind==0) c.a*=mix(.0,1.,e); if(uFog>0.) c.a*=exp(-length(B/R-uCam)*R/uFog); gl_Position=z; s=k; }`;
 export const LINE_FS = HEAD + `in vec4 c; in float s; uniform float uA; out vec4 o; void main(){ o=vec4(c.rgb,c.a*uA*(1.-s*s*.6)); }`;
 export const CRAFT_VS = HEAD + `layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in vec3 c; uniform mat4 uVP; uniform mat3 uB; uniform vec3 uP; uniform float uS; out vec3 vn_,vc,vp,lp; void main(){ vec3 w=uP+uB*p*uS; vn_=uB*n; vc=c; vp=w; lp=p; gl_Position=uVP*vec4(w,1.); }`;
 // Vertex colour r >= 2 marks a diamond pane, >= 3 a lamp.
-export const CRAFT_FS = HEAD + NOISE + `in vec3 vn_,vc,vp,lp; uniform vec3 uSun,uCam,uGlow,uVel; uniform float uA,uTime,uHeat; out vec4 o;
+export const CRAFT_FS = HEAD + NOISE + `in vec3 vn_,vc,vp,lp; uniform vec3 uSun,uCam,uGlow,uVel; uniform float uA,uTime,uHeat,uGold; out vec4 o;
 void main(){ vec3 n=normalize(vn_),v=normalize(uCam-vp); if(dot(n,v)<0.) n=-n; vec3 h=normalize(uSun+v); float d=max(0.,dot(n,uSun)),f=pow(1.-max(0.,dot(n,v)),3.); vec3 c;
   if(vc.r>=2.5){ c=vec3(1.,.55,.2)*(.8+.5*sin(uTime*3.)); }
   else if(vc.r>=1.5){ float fl=.5+.5*dot(reflect(-v,n),normalize(uSun+vec3(.3,.1,.5))); c=vec3(.40,.62,.74)*(.16+.30*d)+vec3(1.,.74,.40)*.34; c+=pow(max(0.,dot(n,h)),60.)*1.6+vec3(.5+.5*cos(fl*14.),.5+.5*cos(fl*14.+2.),.5+.5*cos(fl*14.+4.))*.18*pow(fl,2.)+f*.4*(uGlow+.2); }
-  else { float g=vn(lp*46.)*.5+vn(lp*vec3(9.,9.,130.))*.5; c=vc*(.92+.16*g)*(.26+.95*d+.30*max(0.,dot(n,v)))+vec3(1.,.96,.9)*pow(max(0.,dot(n,h)),46.)*.55+f*(uGlow*.55+.08); c+=uGlow*.13*(.6-.5*n.z)*(.4+vc);
+  else { float g=vn(lp*46.)*.5+vn(lp*vec3(9.,9.,130.))*.5; vec3 b=mix(vc,vec3(1.,.70,.16),uGold*step(.7,vc.r)*step(vc.b,.2)); c=b*(.92+.16*g)*(.26+.95*d+.30*max(0.,dot(n,v)))+vec3(1.,.96,.9)*pow(max(0.,dot(n,h)),46.)*.55+f*(uGlow*.55+.08); c+=uGlow*.13*(.6-.5*n.z)*(.4+vc);
     float hot=uHeat*smoothstep(.15,.95,.55+.45*dot(n,uVel)+.18*g); c+=vec3(1.,.24,.03)*hot*hot*.42; }
   o=vec4(pow(clamp(c,0.,1.),vec3(.82)),uA); }`;

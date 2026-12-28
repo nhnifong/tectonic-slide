@@ -5,26 +5,31 @@
 <canvas id="view" aria-label="Planet view. Drag to orbit, scroll to zoom."></canvas>
 <section id="filter" aria-label="Density filter">
   <h2>Clear anything lighter than</h2><output id="rho"></output>
-  <div id="ruler"><div id="scale" aria-hidden="true"></div><input id="thr" type="range" min="0" max="1000" step="1" value="0" aria-label="Density threshold"><div id="ticks"></div></div>
+  <div id="ruler"><div id="scale" aria-hidden="true"></div><input id="thr" type="range" min="0" max="1000" step="1" value="0" aria-label="Density threshold"><div id="ticks"></div><div id="lock" hidden></div></div><p id="locknote" hidden>Pinned to the end: it follows as you unlock more.</p>
   <fieldset id="basis"><legend>Compare rock by</legend><label title="Actual density, including compression by the weight above"><input type="radio" name="basis" value="0" checked>True density</label><label title="Density with the squeeze of depth removed: only temperature and composition remain, so sinking slabs stand out"><input type="radio" name="basis" value="1">Uncompressed</label></fieldset>
 </section>
 <section id="craft" aria-label="Craft">
-  <div id="nocraft"><h2>Craft</h2><p>Anchor it to a plate and let the planet carry it.</p><button id="auto" class="main">Anchor beside a trench</button><button id="pick" aria-pressed="false">Choose a spot</button></div>
+  <div id="nocraft"><div id="freecraft"><h2>Craft</h2><p>Anchor it to a plate and let the planet carry it.</p><button id="auto" class="main">Anchor beside a trench</button><button id="pick" aria-pressed="false">Choose a spot</button></div></div>
   <div id="hascraft" hidden><h2 id="cstate"></h2><p id="cwhere"></p><canvas id="track" width="560" height="230"></canvas>
     <dl><dt>Depth</dt><dd id="cdepth"></dd><dt>Speed</dt><dd id="cspeed"></dd><dt>Sinking</dt><dd id="csink"></dd><dt>Carried</dt><dd id="cdist"></dd><dt>Temperature</dt><dd id="ctemp"></dd><dt>Pressure</dt><dd id="cpres"></dd><dt>Rock density</dt><dd id="crho"></dd></dl>
     <div class="row"><button id="follow" aria-pressed="false">Follow</button><button id="board" aria-pressed="false">Go inside</button><button id="release">Release</button></div></div>
 </section>
 <section id="options" aria-label="Display">
   <label>Surface<select id="mode"><option value="0">Natural</option><option value="1">Plates</option><option value="2">Sea-floor age</option></select></label>
-  <label><input type="checkbox" id="edges" checked>Plate boundaries</label><label><input type="checkbox" id="flow" checked>Mantle flow</label>
+  <label><input type="checkbox" id="edges" checked>Plate boundaries</label><label><input type="checkbox" id="flow" checked>Mantle flow</label><label title="Glows orange where the rock at the ship's depth is rising (G)"><input type="checkbox" id="chart" checked>Rising rock near the ship</label>
   <label title="The surface of each plate after it goes down a trench, until the heat dissolves it"><input type="checkbox" id="sink">Sinking crust</label><label title="A small sample of where they are likely, not every one"><input type="checkbox" id="fx" checked>Volcanoes and quakes</label>
   <label>Haze<input type="range" id="haze" min="0" max="3" step=".05" value="1"></label><label>Relief ×<output id="reliefv">8</output><input type="range" id="relief" min="1" max="20" step="1" value="8"></label>
-  <button id="new">New planet</button><div id="legend"><i style="--c:#ff6b29"></i>spreading<i style="--c:#59ccff"></i>converging<i style="--c:#f2ebb3"></i>sliding</div>
+  <button id="new">New planet</button><button id="voyage">New voyage</button><div id="legend"><i style="--c:#ff6b29"></i>spreading<i style="--c:#59ccff"></i>converging<i style="--c:#f2ebb3"></i>sliding<br><i style="--c:#ffa03c"></i>rising<i style="--c:#4aa8ff"></i>sinking</div>
 </section>
+<div id="helm" hidden><div id="readout"><output id="headv"></output><span class="ship">Ship's motion</span><span class="rock">Rock's motion</span></div>
+  <canvas id="dial" width="400" height="400" role="slider" tabindex="0" aria-label="Heading" aria-valuemin="0" aria-valuemax="359" title="Drag towards where you want to go, or hold W, A, S, D. Left and right arrow keys turn."></canvas>
+  <div id="weight" title="Ballast. Up and down arrow keys"><span>Light</span><input id="ballast" type="range" min="-100" max="100" step="10" value="0" aria-label="Ballast"><span>Heavy</span><output id="ballastv"></output></div></div>
 <section id="time" aria-label="Time">
   <div id="clock"><span id="elapsed"></span><span id="rate"></span></div>
   <div id="warp"><button id="pause" aria-label="Pause">❚❚</button><button id="slower" aria-label="Slower">◀</button><div id="notches" role="group" aria-label="Time warp"></div><button id="faster" aria-label="Faster">▶</button><output id="wv"></output></div>
 </section>
 <div id="stats"></div><div id="cabinhud" hidden><span></span><button id="leave">Leave the ship</button></div><div id="hover" hidden></div><div id="log" aria-live="polite"></div>
-<div id="cover"><h1>Tectonic Slide</h1><p id="msg">Loading the planet</p><progress id="prog" max="1"></progress></div>
+<div id="choose" hidden><h1>Choose where to drop your ship</h1></div>
+<div id="prize" hidden role="dialog" aria-modal="true" aria-labelledby="prizeh"><canvas id="gem" width="440" height="440"></canvas><h1 id="prizeh">The First Crystal</h1><p>You are at the centre of the planet. Every direction is up, and nothing weighs anything. This is the grain of iron that froze first, and everything around it grew from here.</p><p id="tally"></p><p>Your ship now wears gold, and the sandbox is open: every density, every spot, new planets.</p><button id="tosand" class="main">Open the sandbox</button></div>
+<div id="cover"><h1>Tectonic Slide</h1><p id="msg">Loading the planet</p><progress id="prog" max="1"></progress><div id="menu" hidden><button id="mvoyage" class="main">New voyage</button><button id="msand">Sandbox</button></div></div>
 <script type="module" src="src/main.js"></script></body></html>

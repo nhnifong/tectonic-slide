@@ -1,10 +1,12 @@
 // The planet: rigid plates riding on, and driven by, a convecting mantle.
 //   torque balance -> plate rotations -> mantle flow -> move rock -> resolve overlaps (subduction) and gaps (ridges)
-import { R, R_CMB, R_TOP, LITHO, G, RHO_ALPHA_DT, KAPPA, MS_TO_KMMYR, expansivity, geotherm, premDensity, pressure, layerName } from './earth.js';
+import { softness } from './doors.js'; import { R, R_CMB, R_TOP, LITHO, G, RHO_ALPHA_DT, KAPPA, MS_TO_KMMYR, expansivity, geotherm, premDensity, pressure, layerName } from './earth.js';
 import { mulberry, randomDir, smooth, norm, cross, rotMat, matMul, mulMV, mulTV, orthonormalize, fbm, solveDense } from './math.js';
 import { CubeGrid } from './cubegrid.js'; import { SphHarm } from './sphharm.js'; import { Stokes } from './stokes.js';
 
 export const MAX_PLATES = 16, FAST_DT = 2; // longest step, Myr, used only at the highest warps
+const ENCLAVE = .01; // share of the globe below which a patch walled in by one plate joins it
+const SHELF = 32; // km of crust at which a shelf built from sediment stops growing, just awash
 const NAMES = ['Aurelia', 'Borealis', 'Cindermark', 'Dorne', 'Eostre', 'Farrow', 'Galene', 'Hesper', 'Ithaca', 'Jorvik', 'Kestrel', 'Lethe', 'Meridia', 'Nacre', 'Orison', 'Pelagos', 'Quill', 'Rhea', 'Sable', 'Tamsin', 'Umbra', 'Vesper', 'Wrack', 'Xanthe', 'Yarrow', 'Zephyra'];
 const MAX_TR = 260000, MAX_SPEED = 180, CONT = 22; // tracers; km/Myr (18 cm/yr); km of crust that floats
 const OCEAN_CRUST = 7, CONT_CRUST = 36;
@@ -12,19 +14,21 @@ export const FRICTION = { subduct: 1.6e21, collide: 6e22, other: 3e20 }; // Pa s
 const RIDGE_PUSH = 2.5e12, SLAB_GUIDE = 0.35;       // N/m; share of upper-mantle slab weight pulling directly on its plate
 const Q_CMB = 9e12, HOT_DT = 280, CP = 1200;         // W of core heat carried by plumes; K
 const MAX_CRUST = 90000, CRUST_LIFE = 55; // patches of sunken sea floor drawn as a surface; Myr until the last trace has dissolved
-const MARKERS = 9000, MAX_BAND = 90000;
+const SEEDED = 9000, MARKERS = 36000; // flow streaks: the first SEEDED are saved and draw on the planet's random numbers, the rest have their own, so their count never changes the planet
+const MAX_BAND = 90000;
 
 /** Dip of a subducting slab (rad) against depth: bends from shallow at the trench to steep below ~150 km. */
 export const slabDip = d => (12 + 43 * smooth(0, 150, d)) * Math.PI / 180;
 /** How strongly the slab still acts as a rigid extension of its plate, 1 at the trench to 0 in the lower mantle. */
 export const slabCoupling = d => 1 - smooth(250, 700, d);
 
+const GLIDE = 6; // km/Myr along the heading at full ballast
 export class Engine {
-  constructor({ seed = 7, n = 192, lmax = 32, shared = false } = {}) {
+  constructor({ seed = 7, n = 192, lmax = 32, shared = false } = {}) { this.ballast = 0; this.heading = 0; this.doors = []; /* set from outside; neither touches the planet */
     const F32 = k => new Float32Array(shared ? new SharedArrayBuffer(4 * k) : k), F64 = k => new Float64Array(shared ? new SharedArrayBuffer(8 * k) : k), I8 = k => new Int8Array(shared ? new SharedArrayBuffer(k) : k); this.pool = null; const U8 = k => new Uint8Array(shared ? new SharedArrayBuffer(k) : k);
     this.blank = () => { const c = this.grid.cells; return { has: U8(c), birth: F32(c), thick: F32(c), flex: F32(c) }; }; // one plate's raster
     this.newBands = () => Array.from({ length: MAX_PLATES }, () => new Int32Array(shared ? new SharedArrayBuffer(8 * (MAX_BAND + 1)) : 2 * (MAX_BAND + 1)));
-    this.rng = mulberry(seed); this.seed = seed; this.dt = 0.5; this.time = 0; this.stepNo = 0;
+    this.rng = mulberry(seed); this.mkRng = mulberry(seed + 9173); this.seed = seed; this.dt = 0.5; this.time = 0; this.stepNo = 0;
     this.grid = new CubeGrid(n); this.sh = new SphHarm(lmax, 48, 128); this.st = new Stokes(lmax, 33);
     this.owner = I8(this.grid.cells); this.nearMap = new Int32Array(shared ? new SharedArrayBuffer(4 * this.grid.cells) : this.grid.cells); this.plates = []; this.nextName = 0; this.lastRift = -100;
     this.nt = 0; this.tr = { x: F32(MAX_TR), y: F32(MAX_TR), z: F32(MAX_TR), m: F32(MAX_TR), sub: I8(MAX_TR), over: I8(MAX_TR), age: F32(MAX_TR) };
@@ -93,6 +97,13 @@ export class Engine {
       o[e] = lo + a * (hi - lo);
     }
     return o;
+  }
+  /** The flow on one whole sphere, for charts: velocity at radius r, and how fast rock rises or sinks there. Right at the lid and the core nothing can cross, so that part is read a little way in. */
+  shell(r) {
+    const { nlat, nlon } = this.sh, nr = this.st.nr, V = this.vel, D = this.gridDirs, n = nlat * nlon, o = new Float32Array(4 * n), lev = q => { const a = Math.min(nr - 1.001, Math.max(0, (q - R_CMB) / (R_TOP - R_CMB) * (nr - 1))); return [a | 0, a % 1]; };
+    const [i, a] = lev(r), [j, b] = lev(Math.min(R_TOP - 200, Math.max(R_CMB + 250, r))), at = (l, f, q) => V[3 * n * l + q] * (1 - f) + V[3 * n * (l + 1) + q] * f; let s = 0, w = 0;
+    for (let k = 0; k < n; k++) { let up = 0; for (let e = 0; e < 3; e++) { o[4 * k + e] = at(i, a, 3 * k + e); up += at(j, b, 3 * k + e) * D[9 * k + e]; } o[4 * k + 3] = up; const c = Math.hypot(D[9 * k], D[9 * k + 1]); s += up * up * c; w += c; }
+    return { data: o, nlat, nlon, r, rms: Math.sqrt(s / w) };
   }
   /**
    * Velocity of rock inside a subducting slab. Near the trench the slab is a stiff tail of its plate, so it moves
@@ -204,6 +215,7 @@ export class Engine {
     const C = P.map(p => { const c = chi.get(p.id), o = new Float64Array(9); for (let k = 0; k < N; k++) if (c[k]) { const w = c[k] * sh.w[k / nlon | 0], d = 9 * k; for (let e = 0; e < 3; e++) for (let f = 0; f < 3; f++) o[3 * e + f] += w * ((e === f ? 1 : 0) - D[d + e] * D[d + f]); } return o; });
     let tr = 0, cc = 0; for (let i = 0; i < n; i++) tr += M[i * n + i]; for (const o of C) cc += o[0] * o[0] + o[4] * o[4] + o[8] * o[8]; const lam = 10 * tr / cc;
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { let s = 0; for (let g = 0; g < 3; g++) s += C[i / 3 | 0][3 * g + i % 3] * C[j / 3 | 0][3 * g + j % 3]; M[i * n + j] += lam * s; }
+    for (let i = 0; i < n; i++) if (!(M[i * n + i] > 1e-9 * tr / n)) M[i * n + i] += 1e-3 * tr / n; // a scrap too small to feel anything stays put until it is welded on
     solveDense(M, b, n, 1);
     const mix = 1 - Math.exp(-this.dt / 2);                                    // plates change course over ~2 Myr, not instantly
     P.forEach((p, i) => { p.w = p.w.map((v, e) => v + mix * (b[3 * i + e] - v)); const s = Math.hypot(...p.w) * R; if (s > MAX_SPEED) p.w = p.w.map(v => v * MAX_SPEED / s); });
@@ -246,7 +258,7 @@ export class Engine {
     }
   }
   addTracer(x, y, z, m, sub, over) { const i = this.nt, t = this.tr; if (i >= MAX_TR) return; t.x[i] = x; t.y[i] = y; t.z[i] = z; t.m[i] = m; t.sub[i] = sub; t.over[i] = over; t.age[i] = 0; this.nt++; }
-  respawnMarker(i, first) { const d = randomDir(this.rng), r = Math.cbrt(R_CMB ** 3 + this.rng() * (R_TOP ** 3 - R_CMB ** 3)); this.mk.set([d[0] * r, d[1] * r, d[2] * r], 3 * i); this.mkLife[i] = 60 + 120 * this.rng(); if (first) this.mkLife[i] *= this.rng(); }
+  respawnMarker(i, first) { const rng = i < SEEDED ? this.rng : this.mkRng, d = randomDir(rng), r = Math.cbrt(R_CMB ** 3 + rng() * (R_TOP ** 3 - R_CMB ** 3)); this.mk.set([d[0] * r, d[1] * r, d[2] * r], 3 * i); this.mkLife[i] = 60 + 120 * rng(); if (first) this.mkLife[i] *= rng(); }
   cull() {
     const t = this.tr; let cut = 1e15; if (this.nt > MAX_TR - 8000) cut = Float32Array.from(t.m.subarray(0, this.nt), Math.abs).sort()[20000]; // never refuse new slab: drop the faintest rock instead
     for (let i = this.nt - 1; i >= 0; i--) if (t.age[i] > 260 || Math.abs(t.m[i]) < cut) { const l = --this.nt; for (const k in t) t[k][i] = t[k][l]; }
@@ -281,7 +293,7 @@ export class Engine {
         let loses; if (pc !== qc) loses = !pc; else { const key = p.id < q.id ? p.id * 32 + q.id : q.id * 32 + p.id, rec = this.polarity[key] ||= { t: -1e9 };
           if (now - rec.t > 15) rec.loser = pc ? (p.count < q.count ? p.id : q.id) : (p.birth[c] < q.birth[e] ? p.id : q.id); if (covered && conv > 5) rec.t = now; loses = rec.loser === p.id; }
         const both = pc && qc, kind = conv > 5 ? (both ? 'collide' : 'subduct') : 'other';
-        if (isEdge && this.contacts.length < 20000) this.contacts.push({ p: p.id, q: q.id, x: [W[0], W[1], W[2]], n, len: size * R, kind, conv, loses, ridge: conv < -2 && !pc && now - p.birth[c] < 12 });
+        if (isEdge) this.contacts.push({ p: p.id, q: q.id, x: [W[0], W[1], W[2]], n, len: size * R, kind, conv, loses, ridge: conv < -2 && !pc && now - p.birth[c] < 12 });
         if (loses && conv > 5 && !both) p.flex[c] = Math.min(4, p.flex[c] + 5 * dt);  // trench
         if (covered && loses && conv > 2) kill.push([c, q, e, both, W[0], W[1], W[2], n]);
       }
@@ -314,13 +326,16 @@ export class Engine {
     }
     this.craftResolve(removed); if (dt) this.stats.subducted = subArea / dt; this.stats.ridge = ridge;
   }
-  /** Weather one plate, then list its cells within `reach` of its edge: [edge count, total, cells..., nearest edge cell of each...]. */
+  /** Weather one plate: mountains wear down and the rock settles along its shores, where it can grow into new land. Then list its cells within `reach` of its edge: [edge count, total, cells..., nearest edge cell of each...]. */
   scanPlate(p, reach, dt) {
     const { cells, nb } = this.grid, { has, thick, flex } = p, out = this.bands[p.id], seen = this.seen ||= new Uint32Array(cells), id = this.stamp = (this.stamp || 0) + 1, S = 2 + MAX_BAND; let n = 0;
+    const { area } = this.grid, coast = this.coast ||= new Int32Array(cells); let mud = 0, nc = 0, room = 0;
     for (let c = 0, o = 0; c < cells; c++, o += 8) if (has[c]) {
-      if (thick[c] > 38) thick[c] -= (thick[c] - 38) * dt / 110; if (flex[c] > 0) flex[c] = Math.max(0, flex[c] - dt * 1.2); // erosion, trench rebound
+      if (thick[c] > 38) { const g = (thick[c] - 38) * dt / 110; thick[c] -= g; mud += g * area[c]; } else if (thick[c] < SHELF) for (let k = 0; k < 8; k++) if (has[nb[o + k]] && thick[nb[o + k]] > CONT + 4) { coast[nc++] = c; room += area[c]; break; }
+      if (flex[c] > 0) flex[c] = Math.max(0, flex[c] - dt * 1.2); // erosion, trench rebound
       if (!(has[nb[o]] && has[nb[o + 1]] && has[nb[o + 2]] && has[nb[o + 3]] && has[nb[o + 4]] && has[nb[o + 5]] && has[nb[o + 6]] && has[nb[o + 7]]) && n < MAX_BAND) { out[S + n] = c; out[2 + n++] = c; seen[c] = id; }
     }
+    if (nc) { const g = mud / room; for (let i = 0; i < nc; i++) thick[coast[i]] += g; }
     out[0] = n; let from = 0; for (let ring = 0; ring < reach; ring++) { const to = n; for (let i = from; i < to; i++) for (let k = 8 * out[2 + i], e = k + 8; k < e; k++) { const c = nb[k]; if (has[c] && seen[c] !== id && n < MAX_BAND) { seen[c] = id; out[S + n] = out[S + i]; out[2 + n++] = c; } } from = to; }
     // Keep interior cells only where another plate already covers them. Later removals can only uncover more, so nothing is missed.
     const { dir } = this.grid, m = p.R, near = this.nearMap; let keep = out[0];
@@ -358,15 +373,40 @@ export class Engine {
     const t = this.tr; for (let i = 0; i < this.nt; i++) if (t.m[i] < -1.5e16 && this.rng() < .02 * dt) { const x = t.x[i], y = t.y[i], z = t.z[i], r = Math.hypot(x, y, z); if (r < R_TOP - 60) continue; const p = plates_(this, x / r, y / r, z / r); if (p) { const c = this.cellAt(p, x / r, y / r, z / r); if (p.has[c] && p.thick[c] < 18) p.thick[c] += 2; } }
   }
   reorganize() {
-    const { grid, plates } = this, alive = plates.filter(p => p.alive); let big = null;
+    if (this.stepNo % 3 === 0) this.enclaves(); const { grid, plates } = this, alive = plates.filter(p => p.alive); let big = null;
     for (const p of alive) { p.area = p.count / grid.cells; if (!big || p.area > big.area) big = p; }
     for (const p of alive) if (p.area < 0.003) {                                 // slivers weld onto their neighbour
-      const votes = {}; for (const c of this.contacts) if (c.p === p.id) votes[c.q] = (votes[c.q] || 0) + 1; const to = plates[Object.keys(votes).sort((a, b) => votes[b] - votes[a])[0]];
+      const votes = {}; for (const c of this.contacts) if (c.p === p.id) votes[c.q] = (votes[c.q] || 0) + 1; let to = plates[Object.keys(votes).sort((a, b) => votes[b] - votes[a])[0]];
+      if (!to?.alive && p.count) to = this.beside(p);
       if (to?.alive) this.weld(p, to); else if (p.count === 0) p.alive = false;
     }
     const n = plates.filter(p => p.alive).length;
     if (this.time - this.lastRift > (n < 9 ? 6 : 25) && n < MAX_PLATES - 1 && (big.area > 0.24 || n < 9)) { this.rift(big); this.lastRift = this.time; }
   }
+  /** A small patch, be it a whole plate or a piece cut off from one, that a single other plate surrounds becomes part of that plate. Left alone, crumbs shed at moving boundaries drift through their host for ages. */
+  enclaves() {
+    const { grid, plates, owner } = this, { cells, nb, dir } = grid, seen = this.patch ||= new Int32Array(cells), list = this.patchList ||= new Int32Array(cells), max = ENCLAVE * cells; let id = 0;
+    const at = (p, c) => mulMV(p.R, [dir[3 * c], dir[3 * c + 1], dir[3 * c + 2]]);
+    for (const p of plates) if (p.alive) { const { has } = p, found = []; seen.fill(0);
+      for (let c = 0; c < cells; c++) if (has[c] && !seen[c]) { let n = 1; list[0] = c; seen[c] = ++id; // walk the whole patch
+        for (let i = 0; i < n; i++) for (let k = 8 * list[i], e = k + 8; k < e; k++) { const h = nb[k]; if (has[h] && !seen[h]) { seen[h] = id; list[n++] = h; } }
+        if (n > max) continue; let to = -1;
+        for (let i = 0; i < n && to > -2; i++) for (let k = 8 * list[i], e = k + 8; k < e; k++) if (!has[nb[k]]) { const o = owner[grid.index(...at(p, nb[k]))]; if (o < 0 || o === p.id) continue; if (to < 0) to = o; else if (o !== to) { to = -2; break; } }
+        const q = plates[to]; if (q?.alive) found.push({ id, n, q, cut: list.slice(0, n) }); } // resolve() has just taken whatever was going down a trench, so all that is left here is stuck
+      for (const { id, n, q, cut } of found) if (q.alive) { if (n === p.count) { this.weld(p, q); break; } this.graft(p, q, seen, id, cut); }
+    }
+  }
+  /** Hand the cells of p marked `id` over to plate q. */
+  graft(p, q, mark, id, cells) {
+    const { grid, owner } = this, { nb, dir } = grid, dirOf = (o, c) => mulMV(o.R, [dir[3 * c], dir[3 * c + 1], dir[3 * c + 2]]);
+    for (const m of cells) { const w = dirOf(p, m), g = grid.index(...w), h = this.cellAt(q, ...w); for (let k = -1; k < 8; k++) { // the two grids lie askew, so look one cell around as well
+      const a = k < 0 ? g : nb[8 * g + k], c = k < 0 ? h : nb[8 * h + k]; if (owner[a] === p.id && mark[this.cellAt(p, dir[3 * a], dir[3 * a + 1], dir[3 * a + 2])] === id) owner[a] = q.id;
+      if (!q.has[c]) { const f = this.cellAt(p, ...dirOf(q, c)); if (mark[f] === id) { q.has[c] = 1; q.count++; q.birth[c] = p.birth[f]; q.thick[c] = p.thick[f]; q.flex[c] = 0; } } } }
+    const s = this.craft; if (s?.plate === p.id && mark[grid.index(...s.m)] === id) { s.m = mulTV(q.R, mulMV(p.R, s.m)); s.plate = q.id; }
+    for (const c of cells) { p.has[c] = 0; p.count--; }
+  }
+  /** Some plate that lies next to p or over it, found cell by cell. */
+  beside(p) { const { grid } = this, d = grid.dir; for (let c = 0; c < grid.cells; c++) if (p.has[c]) { const g = grid.index(...mulMV(p.R, [d[3 * c], d[3 * c + 1], d[3 * c + 2]])); for (let k = -1; k < 8; k++) { const q = this.plates[this.owner[k < 0 ? g : grid.nb[8 * g + k]]]; if (q?.alive && q !== p) return q; } } return null; }
   weld(p, to) {
     const { grid } = this; for (let c = 0; c < grid.cells; c++) if (!to.has[c]) { const w = mulMV(to.R, [grid.dir[3 * c], grid.dir[3 * c + 1], grid.dir[3 * c + 2]]), k = this.cellAt(p, ...w); if (p.has[k]) { to.has[c] = 1; to.count++; to.birth[c] = p.birth[k]; to.thick[c] = p.thick[k]; to.flex[c] = 0; } }
     if (this.craft?.plate === p.id) { this.craft.m = mulTV(to.R, mulMV(p.R, this.craft.m)); this.craft.plate = to.id; }
@@ -407,17 +447,31 @@ export class Engine {
     const p = this.plates[e.p], w = mulMV(p.R, c.m); if (!e.both) this.enterSlab(e.p, e.q, w, e.n);
     else { const q = this.plates[e.q]; c.plate = q.id; c.m = mulTV(q.R, w); c.depth += 15; this.log(`Continents collided: craft buried in the suture with ${q.name}`); }
   }
+  /** How fast ballast alone moves the craft through the rock, km/Myr, positive down. Its hot hull softens a film of rock around it, so weight lets it creep. */
+  sinkSpeed(x, y, z, w, soft) { const d = R - Math.sqrt(x * x + y * y + z * z); return this.ballast * (1 - w) * ((d < 660 ? 11 : 11 - 7.5 * smooth(660, 900, d)) + 70 * soft); }
+  /** Like an underwater glider, it trades part of its sinking or rising for motion along `heading` (radians, clockwise from north). */
+  /** Carry a loose craft for dt along exactly the velocity field that moves the rock around it, plus its own creep. */
+  drift(c, dt) {
+    const n = Math.ceil(dt / .05) || 1, v = [0, 0, 0], u = [0, 0, 0], h = dt / n; let [x, y, z] = c.pos;
+    const vel = (x, y, z, o) => { const w = this.slabVel(x, y, z, c.sub, c.over, o); if (this.ballast) { const r = Math.sqrt(x * x + y * y + z * z), s = this.sinkSpeed(x, y, z, w, softness(this.doors, x, y, z)) / r; o[0] -= x * s; o[1] -= y * s; o[2] -= z * s; const q = Math.sqrt(x * x + y * y) || 1, g = Math.abs(this.ballast) * (1 - w) * GLIDE, E = Math.sin(this.heading) * g, N = Math.cos(this.heading) * g; o[0] += -y / q * E - x * z / (q * r) * N; o[1] += x / q * E - y * z / (q * r) * N; o[2] += q / r * N; } return w; };
+    for (let i = 0; i < n; i++) { // midpoint rule
+      vel(x, y, z, v); const w = vel(x + v[0] * h / 2, y + v[1] * h / 2, z + v[2] * h / 2, u); x += u[0] * h; y += u[1] * h; z += u[2] * h;
+      const r = Math.hypot(x, y, z); if (r < R_CMB + 5) { if (this.ballast > 0 && softness(this.doors, x, y, z) > .3) { if (r < R_CMB - 4) { c.mode = 'core'; break; } } else { const k = (R_CMB + 5) / r; x *= k; y *= k; z *= k; } } if (w > 0 && w < .02) c.sub = -1;
+      if (r > R - 1) { const k = (R - 1) / r; x *= k; y *= k; z *= k; }
+    }
+    c.pos = [x, y, z]; if (c.mode !== 'core') { c.guide = vel(x, y, z, v); if (Math.hypot(x, y, z) < R_CMB + 5.5 && this.ballast >= 0) { const r2 = x * x + y * y + z * z, k = (v[0] * x + v[1] * y + v[2] * z) / r2; if (k < 0) { v[0] -= k * x; v[1] -= k * y; v[2] -= k * z; } } c.vel = v; }
+  }
+  /** Where the craft would go if the flow and its ballast stayed as they are. */
+  forecast(span = 90) {
+    const c = this.craft; if (!c || (c.mode !== 'mantle' && c.mode !== 'subducting')) return null; const g = { mode: c.mode, pos: c.pos.slice(), sub: c.sub, over: c.over, vel: c.vel }, out = [...g.pos];
+    for (let t = 0; t < span && g.mode !== 'core' && Math.hypot(...g.pos) < R_TOP - 35; t += 1.5) { this.drift(g, 1.5); out.push(...g.pos); if (Math.hypot(...g.pos) > R_TOP) break; } return Float32Array.from(out);
+  }
   updateCraft(dt) {
-    const c = this.craft; if (!c) return;
+    const c = this.craft; if (!c || c.mode === 'core') return;
+    if (c.mode === 'anchored' && c.depth > 60 && this.ballast > .5) { const p = this.plates[c.plate]; c.mode = 'mantle'; c.pos = mulMV(p.R, c.m).map(v => v * Math.min(R_TOP - 60, R - c.depth)); c.sub = c.over = -1; this.log(`Heavy enough to drop out of the base of ${p.name}`); }
     if (c.mode === 'anchored') { const p = this.plates[c.plate], w = mulMV(p.R, c.m); c.pos = w.map(v => v * (R - c.depth)); c.vel = this.plateVel(p, ...c.pos, [0, 0, 0]); c.guide = 1; }
     else {
-      const n = Math.ceil(dt / .05) || 1, v = [0, 0, 0], u = [0, 0, 0], h = dt / n; let [x, y, z] = c.pos;
-      for (let i = 0; i < n; i++) { // midpoint rule along exactly the velocity field that carries the slab around it
-        this.slabVel(x, y, z, c.sub, c.over, v); const w = this.slabVel(x + v[0] * h / 2, y + v[1] * h / 2, z + v[2] * h / 2, c.sub, c.over, u); x += u[0] * h; y += u[1] * h; z += u[2] * h;
-        const r = Math.hypot(x, y, z); if (r < R_CMB + 5) { const k = (R_CMB + 5) / r; x *= k; y *= k; z *= k; } if (w > 0 && w < .02) c.sub = -1;
-        if (r > R - 1) { const k = (R - 1) / r; x *= k; y *= k; z *= k; }
-      }
-      c.pos = [x, y, z]; c.guide = this.slabVel(x, y, z, c.sub, c.over, v); c.vel = v; const r = Math.hypot(x, y, z);
+      this.drift(c, dt); const [x, y, z] = c.pos, r = Math.hypot(x, y, z); if (c.mode === 'core') { this.log('Through the door: the craft falls into the liquid core'); return; }
       if (c.mode === 'subducting' && c.guide === 0) { c.mode = 'mantle'; this.log(`Slab let go: craft now drifts in the mantle convection cell at ${Math.round(R - r)} km`); }
       if (c.mode === 'mantle' && r >= R_TOP - 35) /* vertical flow dies out at the lid; plates grow by freezing the rock just beneath */ { const w = [x / r, y / r, z / r], p = this.plates[this.owner[this.grid.index(...w)]]; c.mode = 'anchored'; c.plate = p.id; c.m = mulTV(p.R, w); c.depth = R - r; this.log(`Craft rose with the upwelling and froze into the base of ${p.name}`); }
     }
@@ -472,7 +526,7 @@ export class Engine {
     const parts = [], put = a => parts.push(new Uint8Array(a.buffer, a.byteOffset, a.byteLength)), n = this.nt, al = this.plates.filter(p => p.alive);
     const head = { v: 2, nc: this.nc, nextUid: this.nextUid, seed: this.seed, n: this.grid.n, rng: this.rng.s, time: this.time, stepNo: this.stepNo, nt: n, nextName: this.nextName, lastRift: this.lastRift, polarity: this.polarity, plates: al.map(p => ({ id: p.id, uid: p.uid, name: p.name, R: p.R, w: p.w, cells: p.count })) };
     for (const p of al) { const idx = new Int32Array(p.count), q = [0, 1, 2].map(() => new Float32Array(p.count)); let i = 0; for (let c = 0; c < this.grid.cells; c++) if (p.has[c]) { idx[i] = c; q[0][i] = p.birth[c]; q[1][i] = p.thick[c]; q[2][i++] = p.flex[c]; } put(idx); q.forEach(put); }
-    for (const k of ['x', 'y', 'z', 'm', 'age']) put(this.tr[k].subarray(0, n)); put(this.mk); put(this.mkLife); put(this.owner); put(this.tr.sub.subarray(0, n)); put(this.tr.over.subarray(0, n));
+    for (const k of ['x', 'y', 'z', 'm', 'age']) put(this.tr[k].subarray(0, n)); put(this.mk.subarray(0, 3 * SEEDED)); put(this.mkLife.subarray(0, SEEDED)); put(this.owner); put(this.tr.sub.subarray(0, n)); put(this.tr.over.subarray(0, n));
     const pad4 = () => { const l = parts.reduce((s, p) => s + p.length, 0) % 4; if (l) parts.push(new Uint8Array(4 - l)); }; pad4(); for (const k of ['x', 'y', 'z', 'age', 'elev', 'uid', 'cell', 'sub', 'over']) put(this.cr[k].subarray(0, this.nc));
     let h = new TextEncoder().encode(JSON.stringify(head)); const pad = (4 - (h.length + 4) % 4) % 4, len = 4 + h.length + pad + parts.reduce((s, p) => s + p.length, 0), out = new Uint8Array(len);
     new DataView(out.buffer).setUint32(0, h.length, true); out.set(h, 4); let o = 4 + h.length + pad; for (const p of parts) { out.set(p, o); o += p.length; } return out;
@@ -486,7 +540,7 @@ export class Engine {
       const idx = get(Int32Array, q.cells), b = get(Float32Array, q.cells), t = get(Float32Array, q.cells), f = get(Float32Array, q.cells); for (let i = 0; i < q.cells; i++) { p.has[idx[i]] = 1; p.birth[idx[i]] = b[i]; p.thick[idx[i]] = t[i]; p.flex[idx[i]] = f[i]; } e.plates[q.id] = p;
     }
     for (let i = 0; i < e.plates.length; i++) e.plates[i] ||= { id: i, alive: false, ...e.blank(), R: [1, 0, 0, 0, 1, 0, 0, 0, 1], w: [0, 0, 0], count: 0 };
-    e.nextName = h.nextName; for (const k of ['x', 'y', 'z', 'm', 'age']) e.tr[k].set(get(Float32Array, h.nt)); e.mk.set(get(Float32Array, MARKERS * 3)); e.mkLife.set(get(Float32Array, MARKERS)); e.owner.set(get(Int8Array, e.grid.cells)); e.tr.sub.set(get(Int8Array, h.nt)); e.tr.over.set(get(Int8Array, h.nt));
+    e.nextName = h.nextName; for (const k of ['x', 'y', 'z', 'm', 'age']) e.tr[k].set(get(Float32Array, h.nt)); e.mk.set(get(Float32Array, SEEDED * 3)); e.mkLife.set(get(Float32Array, SEEDED)); for (let i = SEEDED; i < MARKERS; i++) e.respawnMarker(i, true); e.owner.set(get(Int8Array, e.grid.cells)); e.tr.sub.set(get(Int8Array, h.nt)); e.tr.over.set(get(Int8Array, h.nt));
     if (h.v >= 2) { o += (4 - (o - (4 + len + (4 - (4 + len) % 4) % 4)) % 4) % 4; e.nc = h.nc; e.nextUid = h.nextUid; for (const k of ['x', 'y', 'z', 'age', 'elev']) e.cr[k].set(get(Float32Array, h.nc)); for (const k of ['uid', 'cell']) e.cr[k].set(get(Int32Array, h.nc)); for (const k of ['sub', 'over']) e.cr[k].set(get(Int8Array, h.nc)); }
     return e;
   }

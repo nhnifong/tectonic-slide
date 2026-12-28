@@ -20,12 +20,12 @@ export class Camera {
   }
   /** From the seat: `cabin` is the ship's position (km). The cabin's own axes are east, north, up. */
   inside(aspect) {
-    this.tan = this.c.tan; const r = Math.hypot(...this.cabin), u = this.cabin.map(v => v / r), e = norm(cross(Math.abs(u[2]) < .95 ? [0, 0, 1] : [1, 0, 0], u)), n = cross(u, e), { az, el } = this.c;
+    this.tan = this.c.tan; const r = Math.hypot(...this.cabin) || 1, u = this.cabin.map(v => v / r), e = norm(cross(Math.abs(u[2]) < .95 ? [0, 0, 1] : [1, 0, 0], u)), n = cross(u, e), { az, el } = this.c;
     this.cf = [Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el)]; this.cr = norm(cross(this.cf, [0, 0, 1])); this.cu = cross(this.cr, this.cf); const W = q => e.map((v, i) => q[0] * v + q[1] * n[i] + q[2] * u[i]);
     this.lens(u.map(v => v * (r + 26) / R), W(this.cf), W(this.cr), W(this.cu), .0012, 6, aspect); this.sun = norm(W([.62, .3, .5])); return this;
   }
   /** Turn the view to face a world direction. */
-  face(d) { const r = Math.hypot(...this.cabin), u = this.cabin.map(v => v / r), e = norm(cross(Math.abs(u[2]) < .95 ? [0, 0, 1] : [1, 0, 0], u)), n = cross(u, e), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; this.c.az = this.ct.az = Math.atan2(dot(d, n), dot(d, e)); this.c.el = this.ct.el = -.08; }
+  face(d) { const r = Math.hypot(...this.cabin) || 1, u = this.cabin.map(v => v / r), e = norm(cross(Math.abs(u[2]) < .95 ? [0, 0, 1] : [1, 0, 0], u)), n = cross(u, e), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; this.c.az = this.ct.az = Math.atan2(dot(d, n), dot(d, e)); this.c.el = this.ct.el = -.08; }
   lens(pos, fwd, right, U, near, far, aspect) {
     const T = this.tan;
     const x = 1 / (T * aspect), y = 1 / T, z = (far + near) / (near - far), w = 2 * far * near / (near - far), dt3 = a => -(a[0] * pos[0] + a[1] * pos[1] + a[2] * pos[2]);

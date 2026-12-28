@@ -30,6 +30,8 @@ export function decompressedDensity(r) {
 
 const TG = [[0, 5700], [1221, 5500], [3480, 4000], [3630, 2750], [5711, 1900], [5961, 1800], [6271, 1610], [6371, 285]];
 /** Average temperature (K) at radius r. */
+/** How hot a place looks and feels, 0 to 1, from its temperature in K. */
+export const heatOf = T => Math.min(1, Math.max(0, (T - 500) / 2300));
 export function geotherm(r) {
   for (let i = 1; i < TG.length; i++) if (r <= TG[i][0]) {
     const [r0, t0] = TG[i - 1], [r1, t1] = TG[i];

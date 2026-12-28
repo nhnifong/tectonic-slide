@@ -36,8 +36,16 @@ void main(){ float i=float(gl_InstanceID); const float L=200.; vec3 s=vec3(h(i+.
   vec2 v=(B.xy/B.w-A.xy/A.w)*uRes; float l=length(v); v=l>.01?v/l:vec2(1,0); float r=max(1.5,(.20+.42*h(i+9.))/(d*uPix)); vec4 z=q.x>0.?B:A; z.xy+=(v*q.x+vec2(-v.y,v.x)*q.y)*r/uRes*2.*z.w; gl_Position=z; }`;
 export const MOTE_FS = HEAD + `in vec2 q; flat in float a; uniform vec3 uCol; out vec4 o; void main(){ float r=length(q); o=vec4(uCol*a*exp(-r*r*2.4)*.9,0.); }`;
 
+// Flow chart: a curved disc round the ship at its own depth. It glows where rock is rising and is clear everywhere else.
+export const CHART_VS = HEAD + `uniform mat4 uVP; uniform vec3 uE,uN,uU; uniform float uRad,uSpan; out vec2 q;
+void main(){ int c=gl_VertexID/6,k=gl_VertexID%6; vec2 g=vec2(c%40,c/40)+vec2(k==1||k==2||k==4?1.:0.,k==2||k==4||k==5?1.:0.); q=g/20.-1.; float l=length(q),a=l*uSpan; vec2 d=l>1e-5?q/l:vec2(1.,0.); vec3 w=uU*cos(a)+(uE*d.x+uN*d.y)*sin(a); gl_Position=uVP*vec4(w*uRad,1.); }`;
+export const CHART_FS = HEAD + `in vec2 q; uniform sampler2D uShell; uniform vec3 uE,uN,uU; uniform vec4 uDoor[6]; uniform float uRad,uSpan,uUp,uA; out vec4 o;
+void main(){ float l=length(q),a=l*uSpan; if(l>1.) discard; vec2 h=l>1e-5?q/l:vec2(1.,0.); vec3 d=uU*cos(a)+(uE*h.x+uN*h.y)*sin(a);
+  float k=textureLod(uShell,vec2(atan(d.y,d.x)/(2.*PI)+.5/128.,(acos(clamp(d.z,-1.,1.))/PI*48.5-.25)/48.),0.).w/uUp, g=smoothstep(.25,1.9,k)*(1.-smoothstep(.65,1.,l));
+  if(uRad*R<3480.+400.) for(int i=0;i<6;i++) if(uDoor[i].w>0.) g*=smoothstep(uDoor[i].w*1.1,uDoor[i].w*1.6,length(d-uDoor[i].xyz)); // never paints over a door
+  o=vec4(1.,.40,.05,g*uA); }`;
 export const POST_FS = HEAD + NOISE + `
-in vec2 uv; out vec4 o; uniform sampler2D uScene; uniform vec2 uRes; uniform float uTime,uHeat,uPress,uCabin,uShake,uFadeIn,uAsp,uTanC,uDepthF; uniform vec3 uShip; uniform vec3 uFwd,uRight,uUp; uniform vec3 uSky,uSide,uDown,uSunL;
+in vec2 uv; out vec4 o; uniform sampler2D uScene; uniform vec2 uRes; uniform float uTime,uHeat,uAir,uPress,uCabin,uShake,uFadeIn,uAsp,uTanC,uDepthF; uniform vec3 uFwd,uRight,uUp; uniform vec3 uSky,uSide,uDown,uSunL;
 vec3 sceneAA(vec2 p){ // small edge smoother
   vec2 e=1./uRes; const vec3 L=vec3(.299,.587,.114); vec3 m=textureLod(uScene,p,0.).rgb; float a=dot(textureLod(uScene,p+vec2(-.5,-.5)*e,0.).rgb,L),b=dot(textureLod(uScene,p+vec2(.5,-.5)*e,0.).rgb,L),c=dot(textureLod(uScene,p+vec2(-.5,.5)*e,0.).rgb,L),d=dot(textureLod(uScene,p+vec2(.5,.5)*e,0.).rgb,L),M=dot(m,L);
   float lo=min(M,min(min(a,b),min(c,d))),hi=max(M,max(max(a,b),max(c,d))); if(hi-lo<max(.03,hi*.10)) return m; vec2 g=vec2((c+d)-(a+b),(a+c)-(b+d)); g/=max(min(abs(g.x),abs(g.y))+(a+b+c+d)*.03,1e-3); g=clamp(g,-6.,6.)*e;
@@ -53,7 +61,7 @@ float map(vec3 p){ float r=length(p.xy),a=atan(p.y,p.x),s=sec(a),w=.98-r,h=HH-ab
   vec2 t=vec2(r-.715,p.z+.345); d=min(d,length(t)-.011); d=min(d,max(abs(r*s2)-.008,max(abs(r-.725)-.02,abs(p.z+.385)-.05))); // rail and brackets
   d=max(d,min(.25-r,p.z+.57)); d=min(d,max(max(.25-r,r-.285),p.z+.445)); d=min(d,length(vec2(r-.56,p.z-.455))-.013); return d; }
 vec3 nrm(vec3 p){ vec2 e=vec2(.0012,-.0012); return normalize(e.xyy*map(p+e.xyy)+e.yyx*map(p+e.yyx)+e.yxy*map(p+e.yxy)+e.xxx*map(p+e.xxx)); }
-vec3 through(vec3 rd,vec2 bend){ vec2 p=vec2(dot(rd,uRight)/(uAsp*uTanC),dot(rd,uUp)/uTanC)/max(.05,dot(rd,uFwd)); p=p*.5+.5; vec2 sh=shimmer(p)*uHeat*.0042; vec3 c; for(int i=0;i<3;i++) c[i]=textureLod(uScene,clamp(p+sh+bend*(1.+float(i-1)*.05),.002,.998),0.)[i]; return c; }
+vec3 through(vec3 rd,vec2 bend){ vec2 p=vec2(dot(rd,uRight)/(uAsp*uTanC),dot(rd,uUp)/uTanC)/max(.05,dot(rd,uFwd)); p=p*.5+.5; vec2 sh=shimmer(p)*uAir*.0042; vec3 c; for(int i=0;i<3;i++) c[i]=textureLod(uScene,clamp(p+sh+bend*(1.+float(i-1)*.05),.002,.998),0.)[i]; return c; }
 void cabin(vec2 v){ vec3 rd=normalize(uFwd+v.x*uAsp*uTanC*uRight+v.y*uTanC*uUp); // cabin frame: z is up
   vec2 f=normalize(uFwd.xy+1e-4); vec3 ro=vec3(-f*.34,.05); float t=0.,d; vec3 p; for(int i=0;i<90;i++){ p=ro+rd*t; d=map(p); if(d<.0007*(1.+t)||t>4.) break; t+=d*.9; }
   float r=length(p.xy),a=atan(p.y,p.x),s=sec(a); bool port=p.z<-.54&&r<.25,win=r>1.10; vec3 c;
@@ -61,7 +69,7 @@ void cabin(vec2 v){ vec3 rd=normalize(uFwd+v.x*uAsp*uTanC*uRight+v.y*uTanC*uUp);
     if(win){ float side=abs(q.x)-abs(q.y); vec2 sg=sign(q); fd=m<tb?vec2(0):normalize(vec2(sg.x*(side>0.?1.5:.6),sg.y*(side>0.?.6:1.5))); ln=min(abs(m-tb),m>tb?min(abs(side)*.8,min(abs(q.x),abs(q.y))):1.); }
     else { float g=mod(atan(q.y,q.x),k)-k*.5,w=atan(q.y,q.x)-g; fd=m<tb?vec2(0):vec2(cos(w),sin(w)); ln=min(abs(m*cos(g)-tb),m>tb?abs(abs(g)-k*.5)*m:1.); }
     c=through(rd,fd*.030); float edge=smoothstep(.030,.0,ln); c=c*(1.12+.16*step(tb,m))+edge*.16*(uSide+.15)+vec3(.02,.03,.035);
-    float st=uPress*(2.+5.*m*m)+.12*vn(vec3(q*2.,uTime*.12)); vec3 fr=.5+.5*cos(6.2832*(st+vec3(0.,.33,.67))); c*=mix(vec3(1),fr*1.6,.13*smoothstep(0.,.12,uPress)*smoothstep(.35,1.,m)); // squeezed diamond splits light into bands
+    float st=min(uPress,.30)*(2.+5.*m*m)+.12*vn(vec3(q*2.,uTime*.12)); vec3 fr=.5+.5*cos(6.2832*(st+vec3(0.,.33,.67))); c*=mix(vec3(1),fr*1.6,.13*smoothstep(0.,.12,uPress)*smoothstep(.35,1.,m)); // squeezed diamond splits light into bands
     o=vec4(c,1.); }
   else { vec3 n=nrm(p),L=vec3(0),sp=vec3(0); for(int i=0;i<8;i++){ float w=float(i)*PI/4.; vec3 cw=vec3(cos(w),sin(w),.0)*1.04+vec3(0,0,.02),l=cw-p; float d2=dot(l,l); l/=sqrt(d2); float em=max(0.,dot(l,vec3(cos(w),sin(w),0.))); float fl=.90+.10*vn(vec3(uTime*.9,float(i)*7.,0.)); vec3 lc=pow(mix(uSide,uDown,.5-.5*l.z),vec3(1.9))*fl; float at=em*.36/(.035+d2); L+=lc*at*max(0.,dot(n,l)*.85+.15); sp+=lc*at*pow(max(0.,dot(reflect(rd,n),l)),22.); }
     vec3 l=vec3(0,0,-.53)-p; float d2=dot(l,l); l/=sqrt(d2); L+=pow(uDown,vec3(1.9))*max(0.,-l.z)*.16/(.03+d2)*max(0.,dot(n,l)*.85+.15);
@@ -83,6 +91,5 @@ void cabin(vec2 v){ vec3 rd=normalize(uFwd+v.x*uAsp*uTanC*uRight+v.y*uTanC*uUp);
   float vg=dot(v,v); o.rgb*=1.-vg*(.13+.12*uPress); }
 void main(){ vec2 p=uv*.5+.5; vec2 sk=vec2(vn(vec3(uTime*13.,0.,0.)),vn(vec3(0.,uTime*12.,5.)))*uShake; 
   if(uCabin>.5) cabin(uv+sk*.02);
-  else { vec2 a=(p-uShip.xy)*vec2(uAsp,1.); float near=exp(-dot(a,a)/(uShip.z*uShip.z)); float amp=uHeat*(.0011+.0050*near); // air-like wobble of hot rock, strongest round the hull
-    vec2 q=p+shimmer(p)*amp*step(.02,uHeat); o=vec4(sceneAA(q),1.); }
+  else { vec2 q=p+shimmer(p)*uAir*.0030; o=vec4(sceneAA(q),1.); }
   o.rgb*=uFadeIn; }`;
